@@ -299,124 +299,6 @@ Each line is represented as a list of field values."
     (make-directory dir t))
   dir)
 
-(defun bank-buddy-generate-monthly-category-breakdowns (output-dir)
-  "Generate separate gnuplot images for each month's category breakdown.
-Images are saved in OUTPUT-DIR with filenames ordered by month.
-Categories are ordered consistently based on global top spending categories."
-  (let ((all-monthly-cat-data '())
-        (month-count 0)
-        (global-category-order (bank-buddy-get-global-category-order))
-        ;; Limit to top N categories as specified in customization
-        (top-categories nil))
-    ;; Get top categories list limited by user setting
-    (setq top-categories
-          (cl-subseq global-category-order
-                     0
-                     (min (length global-category-order)
-                          bank-buddy-core-top-spending-categories)))
-    
-    ;; Get all months and their category data
-    (maphash
-     (lambda (key value)
-       (when (string-match "^\\([0-9]\\{4\\}-[0-9]\\{2\\}\\)-\\([^-]+\\)$" key)
-         (let ((month (match-string 1 key))
-               (category (match-string 2 key))
-               (amount value))
-           ;; Find or create entry for this month
-           (let ((month-entry (assoc month all-monthly-cat-data)))
-             (if month-entry
-                 ;; Add to existing month
-                 (setcdr month-entry
-                         (cons (cons category amount) (cdr month-entry)))
-               ;; Create new month entry
-               (push (cons month (list (cons category amount)))
-                     all-monthly-cat-data))))))
-     bank-buddy-cat-tot)
-    
-    ;; Sort by month
-    (setq all-monthly-cat-data
-          (sort all-monthly-cat-data (lambda (a b) (string< (car b) (car a)))))
-    
-    (setq month-count (length all-monthly-cat-data))
-    
-    (insert "** Monthly Category Breakdowns\n\n")
-    (insert (format "Generated %d monthly breakdown files in: %s\n\n"
-                    month-count output-dir))
-    (insert "#+ATTR_ORG: :width 600\n")
-    ;; Process each month
-    (make-directory (concat output-dir "/bank-buddy-monthly-plots"))
-
-    (dolist (month-data all-monthly-cat-data)
-      (let* ((month (car month-data))
-             (cat-data-hash (make-hash-table :test 'equal)) ;; Hash for quick lookup
-             (ordered-cat-data '()) ;; Will hold ordered data
-             (month-total (gethash month bank-buddy-monthly-totals 0))
-             (month-safe (replace-regexp-in-string "-" "" month))
-             (data-file (expand-file-name (format "data-breakdown-%s.txt" month-safe) (concat output-dir "/bank-buddy-monthly-plots")))
-             (image-file (expand-file-name (format "plot-%s-breakdown.png" month-safe) (concat output-dir "/bank-buddy-monthly-plots")))
-             (plot-file (expand-file-name (format "plot-%s-breakdown.gp" month-safe) (concat output-dir "/bank-buddy-monthly-plots"))))
-        
-        (when (> month-total 0)
-          ;; Put category data in hash for easy lookup
-          (dolist (cat-pair (cdr month-data))
-            (puthash (car cat-pair) (cdr cat-pair) cat-data-hash))
-          
-          ;; Create ordered list based on global category order (top categories)
-          (dolist (cat-code top-categories)
-            (let ((amount (gethash cat-code cat-data-hash 0)))
-              (push (cons cat-code amount) ordered-cat-data)))
-          
-          ;; Reverse to maintain correct order
-          (setq ordered-cat-data (nreverse ordered-cat-data))
-          
-          ;; Create data file with consistent category order
-          (with-temp-file data-file
-            (insert "# Category Amount Percentage\n")
-            (dolist (cat ordered-cat-data)
-              (let* ((cat-code (car cat))
-                     (cat-name (or (cdr (assoc cat-code bank-buddy-core-category-names)) cat-code))
-                     (amount (cdr cat))
-                     (percentage (if (> month-total 0)
-                                     (* 100.0 (/ amount month-total))
-                                   0)))
-                (insert (format "\"%s (%s)\" %.2f %.1f\n"
-                                cat-name cat-code amount percentage)))))
-          
-          ;; Create gnuplot script
-          (with-temp-file plot-file
-            (insert (format "set terminal png size 800,600 enhanced font 'Verdana,10'\n"))
-            (insert (format "set output '%s'\n"
-                            (replace-regexp-in-string "\\\\" "\\\\\\\\" image-file)))
-            (insert "set style data histogram\n")
-            (insert "set style fill solid 0.8 border -1\n")
-            (insert "set xtics rotate by -45\n")
-            (insert "set key off\n")
-            (insert (format "set title 'Category Breakdown for %s (Total: £%.2f)'\n"
-                            month month-total))
-            (insert "set ylabel 'Amount (£)'\n")
-            (insert "set yrange [0:*]\n")
-            (insert "set grid y\n")
-            (insert "set boxwidth 0.8 relative\n")
-            (insert (format "plot '%s' using 2:xtic(1) with boxes lc rgb '#4169E1'\n"
-                            (replace-regexp-in-string "\\\\" "\\\\\\\\" data-file))))
-          
-          ;; Run gnuplot
-          (call-process "gnuplot" nil nil nil plot-file)
-          
-          ;; Insert entry in report
-          (insert (format "[[file:%s]]\n"
-                          (file-relative-name image-file output-dir))))))
-    
-    ;; Add instructions for viewing
-    (insert "*** Viewing Monthly Breakdowns Sequentially\n\n")
-    (insert "To view the monthly breakdowns in sequence:\n\n")
-    (insert "1. Open an image viewer that supports wildcard patterns\n")
-    (insert (format "2. Navigate to: %s\n" output-dir))
-    (insert "3. Open the pattern: plot-*-breakdown.png\n\n")
-    (insert "Many image viewers will allow you to step through these images in chronological order.\n\n")
-    (insert "Note: Categories in all plots are ordered consistently based on the top-spending categories ")
-    (insert (format "across the entire time period (limited to top %d categories).\n" bank-buddy-core-top-spending-categories))))
-
 (defun bank-buddy-generate-monthly-categories-table (output-dir)
   "Generate a comprehensive category table with external gnuplot using OUTPUT-DIR."
   (let* ((all-months (sort (hash-table-keys bank-buddy-monthly-totals) #'string>))
@@ -1516,24 +1398,6 @@ This function runs in a separate process via async.el."
          ((and (>= avg-interval annual-low) (<= avg-interval annual-high)) "annual")
          (t "irregular"))))))
 
-(defun bank-buddy-view-monthly-plots ()
-  "Open the directory containing the monthly breakdown plots."
-  (interactive)
-  (let* ((output-file (if (boundp 'output-file) output-file nil))
-         (plot-dir
-          (expand-file-name
-           "bank-buddy-monthly-plots"
-           (or bank-buddy-core-output-directory
-               (if output-file (file-name-directory output-file)
-                 default-directory)))))
-    
-    (if (file-directory-p plot-dir)
-        (progn
-          (when (fboundp 'dired)
-            (dired plot-dir))
-          (message "Monthly plots are in: %s" plot-dir))
-      (message "Monthly plots directory not found: %s" plot-dir))))
-
 (defun bank-buddy-view-unmatched-transactions ()
   "View the list of transactions that weren't matched by specific patterns."
   (interactive)
@@ -1830,7 +1694,6 @@ This function runs in a separate process via async.el."
              (bank-buddy-generate-monthly-spending)
              (bank-buddy-generate-monthly-transaction-counts report-dir)  ; Pass report-dir
              (bank-buddy-generate-monthly-categories-table report-dir)  ; Pass report-dir
-             (bank-buddy-generate-monthly-category-breakdowns report-dir)
              (bank-buddy-generate-monthly-progress-comparison report-dir)
              (bank-buddy-generate-top-merchants report-dir)  ; Pass report-dir
              (bank-buddy-generate-subscriptions)

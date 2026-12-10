@@ -311,11 +311,6 @@ A typical Bank Buddy report includes:
 - Highest and lowest spending months
 - Links to visualization files (*.gp, *.dat)
 
-*** Monthly Category Breakdowns
-- Detailed charts for each month showing spending by category
-- Consistent color coding across months for easy comparison
-- Links to individual gnuplot scripts for customization
-
 *** Top Merchants
 - Your highest-spending merchants
 - Total amount, percentage, and monthly/yearly averages
