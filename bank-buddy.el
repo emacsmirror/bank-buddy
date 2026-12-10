@@ -78,6 +78,11 @@
 (defvar bank-buddy-daily-cumulative-totals (make-hash-table :test 'equal)
   "Hash table storing category totals.  Populated by async callback.")
 
+(defvar bank-buddy-daily-by-day-of-month (make-hash-table :test 'equal)
+  "Hash table storing total spending by day of month.
+Keys are day strings \"01\" to \"31\", values are total spend on
+that day across all months.  Populated by async callback.")
+
 (defvar bank-buddy-cat-tot (make-hash-table :test 'equal)
   "Hash table storing category totals.  Populated by async callback.")
 
@@ -658,6 +663,7 @@ This function runs in a separate process via async.el."
         (merchants (make-hash-table :test 'equal))
         (monthly-totals (make-hash-table :test 'equal))
         (daily-cumulative-totals (make-hash-table :test 'equal))
+        (daily-by-day-of-month (make-hash-table :test 'equal))
         (txn-size-dist (make-hash-table :test 'equal))
         (subs (make-hash-table :test 'equal))
         (transfers (make-hash-table :test 'equal))
@@ -742,6 +748,9 @@ This function runs in a separate process via async.el."
                             (let ((month-day-key (concat month "-" day)))
                               (setq previous-day-total (+ previous-day-total debit))
                               (puthash month-day-key previous-day-total daily-cumulative-totals))
+                            (puthash day
+                                     (+ (gethash day daily-by-day-of-month 0) debit)
+                                     daily-by-day-of-month)
                             (puthash month
                                      (1+ (gethash month monthly-transaction-counts 0))
                                      monthly-transaction-counts)
@@ -763,6 +772,7 @@ This function runs in a separate process via async.el."
           :merchants merchants
           :monthly-totals monthly-totals
           :daily-cumulative-totals daily-cumulative-totals
+          :daily-by-day-of-month daily-by-day-of-month
           :txn-size-dist txn-size-dist
           :subs subs
           :unmatched-transactions bank-buddy-unmatched-transactions-local
@@ -840,6 +850,86 @@ This function runs in a separate process via async.el."
     (insert "The plot shows how spending in the current month compares to previous months at the same point in time.\n")
     (insert (format "\nGenerated from gnuplot script: [[file:%s]]\n" (file-relative-name plot-file output-dir)))
     (insert (format "Data file: [[file:%s]]\n" (file-relative-name data-file output-dir)))))
+
+(defun bank-buddy-days-in-month (year month)
+  "Return the number of days in MONTH of YEAR."
+  (cond
+   ((memq month '(1 3 5 7 8 10 12)) 31)
+   ((memq month '(4 6 9 11)) 30)
+   (t (if (or (and (zerop (% year 4)) (not (zerop (% year 100))))
+              (zerop (% year 400)))
+          29 28))))
+
+(defun bank-buddy-generate-daily-average-spending (output-dir)
+  "Generate a plot of average spending for each day of the month.
+For each day from 1 to 31, the average is the total spend on that
+day divided by the number of months in which that day falls
+within the data range.  February contributes to days 1-28
+(29 in leap years) but not to days 30-31, and a day falling
+outside the first/last transaction dates does not count.
+Generated gnuplot files are saved in OUTPUT-DIR."
+  (let* ((months (sort (hash-table-keys bank-buddy-monthly-totals) #'string<))
+         (data-file (expand-file-name "daily-average-spending.dat" output-dir))
+         (plot-file (expand-file-name "daily-average-spending.gp" output-dir))
+         (image-file (expand-file-name "financial-report--daily-average-spending.png" output-dir)))
+
+    (insert "\n** Daily Average Spending by Day of Month\n\n")
+    (if (not months)
+        (insert "No monthly spending data available.\n")
+      (let ((complete-months '()))
+        ;; Months with well-formed YYYY-MM keys; per-day coverage
+        ;; within the data range is applied per day below.
+        (dolist (month months)
+          (when (string-match-p "\\`[0-9]\\{4\\}-[0-9]\\{2\\}\\'" month)
+            (push month complete-months)))
+        (setq complete-months (sort complete-months #'string<))
+
+        (insert "Average amount spent on each day of the month.  Days 29-31 average over fewer months (for example, February has no 30th or 31st).\n\n")
+
+        ;; Generate data file: Day Average Total Months
+        (with-temp-file data-file
+          (insert "Day Average Total Months\n")
+          (dotimes (i 31)
+            (let* ((day-num (1+ i))
+                   (day-str (format "%02d" day-num))
+                   (total (gethash day-str bank-buddy-daily-by-day-of-month 0))
+                   (n-months (let ((n 0))
+                               (dolist (month complete-months n)
+                                 (let* ((dim (bank-buddy-days-in-month
+                                              (string-to-number (substring month 0 4))
+                                              (string-to-number (substring month 5 7))))
+                                        (month-date (format "%s-%02d" month day-num)))
+                                   (when (and (>= dim day-num)
+                                              (or (not (and bank-buddy-date-first
+                                                            bank-buddy-date-last))
+                                                  (and (not (string< month-date bank-buddy-date-first))
+                                                       (not (string< bank-buddy-date-last month-date)))))
+                                     (setq n (1+ n)))))))
+                   (average (if (> n-months 0) (/ (float total) n-months) 0)))
+              (insert (format "%d %.2f %.2f %d\n" day-num average total n-months)))))
+
+        ;; Generate gnuplot script
+        (with-temp-file plot-file
+          (insert "set terminal png size 1000,600 enhanced font 'Verdana,10'\n")
+          (insert (format "set output '%s'\n" image-file))
+          (insert "set title 'Average Spending by Day of Month'\n")
+          (insert "set xlabel 'Day of Month'\n")
+          (insert "set ylabel 'Average Spending (£)'\n")
+          (insert "set xrange [0.5:31.5]\n")
+          (insert "set yrange [0:*]\n")
+          (insert "set xtics 1,1 rotate by -45\n")
+          (insert "set grid ytics\n")
+          (insert (format "plot '%s' using 1:2 with linespoints lc rgb '#4169E1' lw 2 pt 7 title 'Average spend'\n"
+                          data-file)))
+
+        ;; Execute gnuplot
+        (call-process "gnuplot" nil nil nil plot-file)
+
+        ;; Insert into org buffer
+        (insert "#+ATTR_ORG: :width 800\n")
+        (insert (format "[[file:%s]]\n\n" (file-relative-name image-file output-dir)))
+        (insert (format "Generated from gnuplot script: [[file:%s]]\n" (file-relative-name plot-file output-dir)))
+        (insert (format "Data file: [[file:%s]]\n\n" (file-relative-name data-file output-dir)))))))
 
 (defun bank-buddy-generate-summary-overview ()
   "Generate summary overview section."
@@ -1629,6 +1719,7 @@ This function runs in a separate process via async.el."
            (clrhash bank-buddy-txn-size-dist)
            (clrhash bank-buddy-subs)
             (clrhash bank-buddy-daily-cumulative-totals)
+            (clrhash bank-buddy-daily-by-day-of-month)
             (clrhash bank-buddy-monthly-transaction-counts)
             (clrhash bank-buddy-transfers)
            (setq bank-buddy-unmatched-transactions '()) ; Clear previous unmatched list
@@ -1655,6 +1746,9 @@ This function runs in a separate process via async.el."
            (when (hash-table-p (plist-get result :daily-cumulative-totals))
              (maphash (lambda (k v) (puthash k v bank-buddy-daily-cumulative-totals))
                       (plist-get result :daily-cumulative-totals)))
+            (when (hash-table-p (plist-get result :daily-by-day-of-month))
+              (maphash (lambda (k v) (puthash k v bank-buddy-daily-by-day-of-month))
+                       (plist-get result :daily-by-day-of-month)))
            (when (hash-table-p (plist-get result :transfers))
              (maphash (lambda (k v) (puthash k v bank-buddy-transfers))
                       (plist-get result :transfers)))
@@ -1695,6 +1789,7 @@ This function runs in a separate process via async.el."
              (bank-buddy-generate-monthly-transaction-counts report-dir)  ; Pass report-dir
              (bank-buddy-generate-monthly-categories-table report-dir)  ; Pass report-dir
              (bank-buddy-generate-monthly-progress-comparison report-dir)
+              (bank-buddy-generate-daily-average-spending report-dir)
              (bank-buddy-generate-top-merchants report-dir)  ; Pass report-dir
              (bank-buddy-generate-subscriptions)
              (bank-buddy-generate-transaction-size-distribution)

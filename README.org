@@ -311,6 +311,10 @@ A typical Bank Buddy report includes:
 - Highest and lowest spending months
 - Links to visualization files (*.gp, *.dat)
 
+*** Daily Average Spending
+- Average amount spent on each day of the month (1st to 31st), averaged over the months covered by the data for that day
+- Link to visualization files (*.gp, *.dat)
+
 *** Top Merchants
 - Your highest-spending merchants
 - Total amount, percentage, and monthly/yearly averages
